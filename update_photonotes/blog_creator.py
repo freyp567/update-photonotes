@@ -354,9 +354,10 @@ class BlogCreator:
             note = lookup_note(self.notes_db.store, blog_note.guid_note)
             blog = BlogInfo()
             blog_ok = blog.extract(Note2(note))
-            blog.date_verified = FlickrDate.today()
-            # update blog object and flickrblog entry in db, field date_verified
-            self.notes_db.flickrblogs.update_blog(blog)
+            if blog_ok:
+                blog.date_verified = FlickrDate.today()
+                # update blog object and flickrblog entry in db, field date_verified
+                self.notes_db.flickrblogs.update_blog(blog)
         else:
             logger.info(f"lookup blog note failed for {blog_id!r}")
             blog = None

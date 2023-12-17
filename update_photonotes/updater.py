@@ -82,7 +82,14 @@ class NotesUpdater:
     def _update_blog(self, blog: BlogInfo) -> str:
         """ update content of blog note - rturns updated note or None if no update requireed """
         try:
-            # TODO verify blog_update and blog_latst_update, should match - normally
+            # verify blog_latest_update, should match note_updated
+            if blog.blog_latest_update and blog.note_updated:
+                # vs blog.timestamp ?
+                delta_update = abs(blog.note_updated - blog.blog_latest_update)
+                if delta_update > timedelta(days=6):
+                    logger.warning(f"detected blug updates not in sync with note_updated")
+            else:
+                logger.warning(f"cannot verify blog_latest_update, missing date info")
 
             # check and update the blog info
             if blog.timestamp:
@@ -98,18 +105,22 @@ class NotesUpdater:
                 # check if update is required
                 force_update = False
                 if not blog.timestamp:
-                    # old style blog without timesgtamp, requirres renewal
+                    # old style blog without timesgtamp, requires renewal
                     force_update = True
                 if not force_update:
-                    return None
+                    return None  # no update
 
             updated_content = blog.generate()
             return updated_content
         except ValueError as exc:
             logger.error(f'update_blog failed - {exc}')
+            return None
         except Exception as exc:
             logger.exception(f'update_blog failed - {exc}')
             return None
+
+        # still experimental, need to verify quality of generated content
+        logger.warning(f"verify quality of generated note: {blog.note_title}")
         return None
 
     def _extract_see_v1(self, xml, note: Note):
@@ -675,6 +686,8 @@ found see:
             # no update or unable to update
             return
 
+        # FUTURE when note updates do work, we continue here
+        logger.info(f"updated blog note {blog.note_title}")
         self.count += 1
 
         # export old note for recovery / verification

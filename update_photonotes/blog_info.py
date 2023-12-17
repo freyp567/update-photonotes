@@ -512,7 +512,7 @@ class BlogInfo:
                 if node.tag == 'div':
                     updated = self._extract_blog_updates(node)
                     if updated is None:
-                        raise ValueError(f"invalid entry in section blugupdates")
+                        raise ValueError(f"invalid entry in section blogupdates")
                     if not self.blog_latest_update:
                         self.blog_latest_update = updated
                     continue
