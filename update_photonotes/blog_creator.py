@@ -284,17 +284,21 @@ class BlogCreator:
                 album_info += f' m={album.count_videos}'
             if blog is not None:
                 # detect and report updates
-                entry = [alb for alb in blog.albums if alb['title'] == album.title]
-                if entry:
-                    if len(entry) > 1:
+                entries = [alb for alb in blog.albums if alb['title'] == album.title]
+                if entries:
+                    if len(entries) > 1:
                         # e.g. Photoset(id=b'72157631270343878', title=b'Uploads')
                         #  and Photoset(id=b'72157713761603561', title=b'Uploads')
                         # for Person(id=b'73838904@N04', username=b'ajecaldwell11')
                         logger.warning(f"detected non-unique photoset title {album.title!r}")
                         album_info += ' | (not unique)'
                     else:
-                        entry = entry[0]
-                        if photo_count and photo_count != entry.get('#'):
+                        entry = entries[0]
+                        if entry.get('#') is None:
+                            # key '#' may be None if only videos
+                            # e.g. '68416291@N05', {'m': 1, 'title': 'Arctic EXPLORATION 2015 SECOND HALF', 'v': 5}
+                            logger.debug(f"altum entry without images: {blog.blog_id} - {entry}")
+                        elif photo_count and photo_count != entry.get('#', 0):
                             album_info += f" | updated: #={entry.get('#') - photo_count}"
                 elif blog.albums:
                     # new album? (or lookup issue) - only if there is at least one, i.e. list could be loaded

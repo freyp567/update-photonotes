@@ -404,6 +404,7 @@ class BlogInfo:
             ('view', 'v'),
         ]
         value2 = value.replace('\xb7', ' ')
+        value2 = value2.replace('and', ' ')
         for keyword, key in keywords:
             if keyword in value2:
                 parts = value2.split(keyword)
