@@ -299,7 +299,7 @@ class BlogCreator:
                             # e.g. '68416291@N05', {'m': 1, 'title': 'Arctic EXPLORATION 2015 SECOND HALF', 'v': 5}
                             logger.debug(f"altum entry without images: {blog.blog_id} - {entry}")
                         elif photo_count and photo_count != entry.get('#', 0):
-                            album_info += f" | updated: #={entry.get('#') - photo_count}"
+                            album_info += f" | updated: #={photo_count - entry.get('#')}"
                 elif blog.albums:
                     # new album? (or lookup issue) - only if there is at least one, i.e. list could be loaded
                     album_info += ' | new'
