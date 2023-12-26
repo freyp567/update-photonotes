@@ -45,6 +45,7 @@ currently in use that may or may not be supported
 
 """
 
+import os
 from datetime import datetime, date
 from lxml import etree
 
@@ -298,7 +299,7 @@ class BlogInfo:
                 # text = " ".join(etree.XPath("./text()")(subnode))
                 # passthrough text before / after link
                 image_info[pos].append(etree.tostring(subnode))
-            elif subnode.tag == 'b':
+            elif subnode.tag in ('b', 's', ):
                 image_info[pos].append(etree.tostring(subnode))
             elif subnode.tag == 'br':
                 # empty list item (does happen)
@@ -434,6 +435,9 @@ class BlogInfo:
         section = 'start'
         albumold_title = None
         for node in root.getchildren():
+            if os.getenv('DEBUG_LOCATION') == '1':
+                # for hard to find locations, output nodes iterated
+                logger.info(f"| {etree.tostring(node)}")
 
             if node.tag == 'div' and self._is_empty(node):
                 # ignore empty divs, they are for readability only
@@ -507,7 +511,7 @@ class BlogInfo:
                     section = 'status'
                     continue
                 else:
-                    node = node  # what else?
+                    logger.info(f"unexpected tag (afterimages) {node.tag}")  # what else?
 
             if section == 'blogupdates':
                 if node.tag == 'div':
@@ -604,7 +608,7 @@ class BlogInfo:
                         continue
                     if node_text == 'No albums':
                         self.albums = None
-                        section = 'galleries'
+                        # section = 'galleries'  # dont, albums section is terminated by hr
                         continue
 
                     # have old style album list
@@ -678,6 +682,7 @@ class BlogInfo:
                     elif node_text.startswith('No galleries'):
                         self.galleries = None
                         section = 'theend'
+                        # note no <hr> after 'Galleries' section (or, optional)
                         continue
                     else:
                         # we expect timestamp at end of note

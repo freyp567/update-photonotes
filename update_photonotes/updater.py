@@ -638,7 +638,7 @@ found see:
                 # LOGGER.debug(f'accept note {self.pos} tagged as image: {note2}')  # ATTN bloat - commented out
                 handler = self._update_flickr_image
             elif TAG_NAME_BLOGNOTE in note.tagNames:
-                logger.debug(f'accept note {self.pos} tagged as blog: {note2}')
+                # logger.debug(f'accept note {self.pos} tagged as blog: {note2}')  # ATTN bloat
                 handler = self._update_flickr_blog
             else:
                 handler = None
