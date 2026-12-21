@@ -255,6 +255,17 @@ class FlickrImageStorage(SqliteStorage):
     def update_image(self, photonote, flickr_link, is_primary, log_changes=True):
         """ create or update image in database """
         updated_before = photonote.entry_updated
+
+        if not is_primary:
+            # check if there is a primary image link / note - if then do not update
+            try:
+                found = self.lookup_image(flickr_link['image_key'], is_primary=True)
+                logger.warning(f"already have primbary note for image {flickr_link['image_key']}")
+                return
+            except PhotoNoteNotFound:
+                # ok no primary image link does exist, so add it
+                pass
+
         values = {
             'entry_updated': FlickrDate.today().serialize(),
             'is_primary': is_primary,

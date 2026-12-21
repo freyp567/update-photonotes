@@ -22,6 +22,7 @@ from .flickr_types import FlickrPhotoNote, FlickrDate   # FlickrPhotoBlog
 from .database import PhotoNotesDB, lookup_note
 from .exceptions import NoteNotFound,  PhotoNoteNotFound
 from .note_utils import Note2
+from .bookmarks import update_bookmark_db
 
 import logging
 logger = logging.getLogger('app.updater')
@@ -221,11 +222,14 @@ class NotesUpdater:
             # is_highlight = len(node.xpath("//span[contains(@style, '--en-highlight:yellow')]")) > 0  # dito
             # avoid false positives
             frag_text = etree.tostring(node).decode('utf-8')
-            if "--en-highlight:yellow" in frag_text:
-                if frag_text.count("--en-highlight:yellow") != 1:
-                    logger.warn(f"found multiple highlight sections in: {frag_text}")
-                    self.add_warning("cleanup required", "multiple highlights in see-info")
-                return True
+            for color_name in ('yellow', 'purple'):
+                if f"--en-highlight:{color_name}" in frag_text:
+                    if frag_text.count(f"--en-highlight:{color_name}") != 1:
+                        logger.warn(f"found multiple highlight sections in: {frag_text}")
+                        self.add_warning("cleanup required", "multiple highlights in see-info")
+                    return True
+            if "--en-highlight:" in frag_text:
+                frag_text = frag_text  # TODO examine
             return False
 
         def get_see_text(node):
@@ -361,7 +365,8 @@ found see:
 
         # lookup blog note for found['blog_id']
         try:
-            found['blog_note'] = self.notes_db.flickrblogs.lookup_blog_by_id(found['blog_id'])
+            blog_note = self.notes_db.flickrblogs.lookup_blog_by_id(found['blog_id'])
+            found['blog_note'] = blog_note.guid_note if blog_note else None
         except ValueError:
             found['blog_note'] = None
 
@@ -514,7 +519,7 @@ found see:
                                 logger.debug(f"{self.pos}| context differs for {link_info['image_key']}: {context} vs {context2}")
                                 link_info['context'] = context2
                         if link_info2 != link_info:
-                            logger.warning("{self.pos}| detected difference in link info:\n{link_info2}\n{link_info]")
+                            logger.warning(f"{self.pos}| detected difference in link info:\n{link_info2}\n{link_info}")
 
                     links[link_info['image_key']] = link_info
                     if not before_thumbnail:
@@ -791,21 +796,24 @@ found see:
 
         primary_link = pnote_info.get('link', {})
         if update_flickr_info:
-            # TODO fetch photo info from Flickr and update photo note
+            # FUTURE fetch photo info from Flickr and update photo note
             image_key = primary_link['image_key']
-            logger.info(f"updating Flickr info for image {image_key} -- TODO")
+            # logger.info(f"updating Flickr info for image {image_key}")  # FUTURE
             # this is primary image, update stacked images, too
             photo_note.entry_updated = FlickrDate.today()  # set after update
 
-        # update flickr_image in SQLite db
         if primary_link:
+            # update flickr_image in SQLite db
             self.notes_db.flickrimages.update_image(
                 pnote_info['photo_note'], primary_link,
                 is_primary=True,
                 log_changes=debug
             )
+            update_bookmark_db(primary_link, photo_note.guid_note)
+
         for image_key in pnote_info['all']:
             if not primary_link or image_key != primary_link['image_key']:
+                # update stacked images in SQLite db
                 stacked_link = pnote_info['all'][image_key]
                 self.notes_db.flickrimages.update_image(
                     pnote_info['photo_note'], stacked_link,

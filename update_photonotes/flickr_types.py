@@ -56,6 +56,9 @@ class FlickrPhotoBlog(object):
         self.entry_updated = FlickrDate(None)
         self.verified = FlickrDate(None)
 
+    def __str__(self):
+        return f"blog {self.blog_id} -> {self.guid_note}"
+
 
 class FlickrPhotoNote(object):
     """ represents a Photo-note (Note on flickr image) """
