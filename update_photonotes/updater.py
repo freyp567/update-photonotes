@@ -3,7 +3,8 @@ Encapsulates update handling
 """
 
 import os
-import datetime
+from datetime import datetime, date, timedelta
+import re
 from pathlib import Path
 from typing import Optional
 from lxml import etree
@@ -14,9 +15,10 @@ from evernote_backup.note_exporter_util import SafePath
 from evernote.edam.type.ttypes import Note
 
 
+from .blog_info import BlogInfo
 from .flickr_utils import is_flickr_url
 from .conversion import get_note_content
-from .flickr_types import FlickrPhotoNote, FlickrDate
+from .flickr_types import FlickrPhotoNote, FlickrDate   # FlickrPhotoBlog
 from .database import PhotoNotesDB, lookup_note
 from .exceptions import NoteNotFound,  PhotoNoteNotFound
 from .note_utils import Note2
@@ -46,9 +48,11 @@ class NotesUpdater:
         self.safe_paths = SafePath(options.export_dir, True)
         self.options = options
         self.limit = options.limit
+        self.stop_after_fixup = options.stop_after_fixup
         self.count = None
         self.pos = 0
         self.warnings = {}  # categorized list of warnings
+        self.cleanup = []
 
     def update(self, notebook: str) -> None:
         self.count = 0
@@ -77,29 +81,49 @@ class NotesUpdater:
         logger.info(f"updated notebook: {processed} ")
         return
 
-    def _need_update_blog(self, blog_note) -> bool:
-        """ verify content of blog note """
-        content = get_note_content(blog_note.content)
+    def _update_blog(self, blog: BlogInfo) -> str:
+        """ update content of blog note - rturns updated note or None if no update requireed """
         try:
-            xml = etree.fromstring(content)
-            for anchor in xml.xpath('//a'):
-                href = anchor.attrib.get("href")
-                if 'flickr.com' not in href:
-                    continue
-                if href.startswith(FLICKR_PHOTO_URL):
-                    # 'href': 'https://www.flickr.com/photos/27297062@N02/51089206529/in/pool-inexplore/',
-                    # ..., 'rev': 'en_rl_none', 'target': '_blank'}
-                    self._handle_image_link(blog_note, href)
-                else:
-                    logger.debug(f"ignored href={href!r}")
+            # verify blog_latest_update, should match note_updated
+            if blog.blog_latest_update and blog.note_updated:
+                # vs blog.timestamp ?
+                delta_update = abs(blog.note_updated - blog.blog_latest_update)
+                if delta_update > timedelta(days=6):
+                    logger.warning(f"detected blug updates not in sync with note_updated")
+            else:
+                logger.warning(f"cannot verify blog_latest_update, missing date info")
 
-            # 'www.flickr.com/people/'
-            if 'www.flickr.com/photos' not in content_text:
-                return False
-            return True
-        except Exception as err:
-            logger.exception('update check failed')
-        return False
+            # check and update the blog info
+            if blog.timestamp:
+                age = datetime.now() - blog.timestamp
+            else:
+                logger.warning(f"missing timestamp in blog note")
+                if blog.note_updated:
+                    age = datetime.now() - blog.note_updated
+                else:
+                    age = timedelta(days=NO_UPDATE_AGE)
+
+            if age < timedelta(days=NO_UPDATE_AGE):
+                # check if update is required
+                force_update = False
+                if not blog.timestamp:
+                    # old style blog without timesgtamp, requires renewal
+                    force_update = True
+                if not force_update:
+                    return None  # no update
+
+            updated_content = blog.generate()
+            return updated_content
+        except ValueError as exc:
+            logger.error(f'update_blog failed - {exc}')
+            return None
+        except Exception as exc:
+            logger.exception(f'update_blog failed - {exc}')
+            return None
+
+        # still experimental, need to verify quality of generated content
+        logger.warning(f"verify quality of generated note: {blog.note_title}")
+        return None
 
     def _extract_see_v1(self, xml, note: Note):
         """
@@ -125,6 +149,8 @@ class NotesUpdater:
             print(f"[see] - {div_info}")  ## debugging
 
             found = div.xpath("span", _style="--en-highlight:yellow")
+            if not found:
+                found = div.xpath("span", _style="--en-highlight:purple")
             if found:
                 assert len(found) == 1, f"found multiple highlight sections in see-info div: {div_info}"
                 found = found[0].text
@@ -599,15 +625,21 @@ found see:
             note2 = Note2(note)
 
             if not note.tagNames:
-                logger.warning(f'ignore note {self.pos} without tags: {note2}')
+                logger.warning(f'ignore note {self.pos} without tags: {note2.title!r}')
                 continue  # ignore notes without tags
 
-            if 'inaccessible' in note.tagNames:  ##TODO make configurable
-                logger.debug(f'skip inaccessible note: {note2}')
-                continue
+            for ignore_tag in self.options.ignore_tags.split(','):
+                # e.g. notes tagged 'inaccessible'
+                if ignore_tag in note.tagNames:
+                    logger.debug(f'skip note tagged {ignore_tag}: {note2}')
+                    continue
 
             if self.options.tag_name and self.options.tag_name not in note.tagNames:
                 logger.info(f"skip note {self.pos} not having desired tag name")
+                continue
+
+            if self.options.note_title and self.options.note_title not in note.title:
+                logger.info(f"skip note {self.pos} not matching title constraint - {note.title}")
                 continue
 
             # classify note depending on tags
@@ -615,7 +647,7 @@ found see:
                 # LOGGER.debug(f'accept note {self.pos} tagged as image: {note2}')  # ATTN bloat - commented out
                 handler = self._update_flickr_image
             elif TAG_NAME_BLOGNOTE in note.tagNames:
-                logger.debug(f'accept note {self.pos} tagged as blog: {note2}')
+                # logger.debug(f'accept note {self.pos} tagged as blog: {note2}')  # ATTN bloat
                 handler = self._update_flickr_blog
             else:
                 handler = None
@@ -624,40 +656,85 @@ found see:
                 if self.options.skip > 0:
                     # for testing skip first N notes
                     if not self.options.debug:
-                        logger.warning(f"skipping note {self.pos}: {note.title}")
+                        logger.warning(f"#={self.pos}: skipping note: {note.title}")
                     self.options.skip -= 1
                     continue
 
                 if note.deleted is not None:
-                    logger.debug(f"ignore deleted note {note2}")
+                    logger.info(f"ignore deleted note {note2}")
                     continue
 
-                # for debugging, it is somethimes useful to be able to pick a photo-note by title
-                if self.options.note_title and self.options.note_title not in note.title:
-                    continue
+                if self.limit >= 0:
+                    self.limit -= 1
+                    if self.limit <= 0:
+                        logger.warning(f"terminating prematurely at pos={self.pos}")
+                        break
+
                 handler(note2, export_enex)
-
 
         return
 
-    def _update_flickr_blog(self, note: Note, export_enex: bool):
-        """ analyze and uodae blog note """
-        note_content = get_note_content(note.content)
+    def _update_flickr_blog(self, note: Note2, export_enex: bool):
+        """ analyze and update blog note """
+        # TODO use throttling, ensuring no more than (.limit) notes per (interval)
 
-        # check if note needs update
-        if self._need_update_blog(note):
-            self.count += 1
-            # TODO implement proper throttling, ensuring no more than (.limit) notes per (interval)
-            if self.count > self.limit:
-                logger.warning(f"reached notes limit")
-                return
+        blog = BlogInfo()
+        if not blog.extract(note):
+            logger.debug(f"blog info extraction incomplete")
+            note_info = blog.user_id or blog.note_title
+            if note_info.endswith('| Flickr blog'):
+                note_info = ''.join(note_info.split('|')[:-1])
 
-            if export_enex:
-                # export as enex for reimport to Evernote
-                # TODO evaluate/decide:
-                #    can we update existing note from .enex or should we rather use the Evernote API?
-                logger.debug(f"Exporting note {note.title!r} updated={note.updated}")
-                _write_export_file(note_path, note)
+        if blog.requires_cleanup:
+            self.cleanup.append(blog.requires_cleanup)
+            if self.stop_after_fixup > 0:
+                self.stop_after_fixup -= 1
+            if self.stop_after_fixup == 0:
+                logger.warning(f"stopping update after fixup count reached (cleanup #={len(self.cleanup)})")
+                self.limit = 1  # force stop
+            # using stop_after_fixup=-1 will not stop
+
+        # use FlickrPhotoBlog?
+        if blog.blog_id is not None:
+            # update record in database if blog could be identified
+            self.notes_db.flickrblogs.update_blog(blog)
+
+        if blog.timestamp is None:
+            # extraction of blog info not fully successfull - old style or incomplete
+            logger.info(f'#={self.pos}: blog info incomplete for {note}')
+            return
+
+        logger.info(f'#={self.pos}: blog info OK for {note}')
+
+        # update note content
+        note_content = self._update_blog(blog)
+        if note_content is None:
+            # no update or unable to update
+            return
+
+        # FUTURE when note updates do work, we continue here
+        logger.info(f"updated blog note {blog.note_title}")
+        self.count += 1
+
+        # export old note for recovery / verification
+        # if export_enex:  # ignore for time beeing, export is compulsory at current development stage
+        # group exports by year/month for easier handling / lookup
+        export_path = self.base_path / "export" / datetime.now().strftime("%Y-%m")
+        blog_title = note.title
+        match = re.search(r'\| (\d{8-10}@N\d{2) \|')
+        if match is None:
+            raise ValueError(f"lookup blog-id in note title failed for {blog_title}")
+        blog_id = match.group(1)
+        updated = note.date_updated().strftime("%Y-%m-%d")
+        note_path = export_path / f"{blog_id}.{updated}.enex"
+        logger.debug(f"Exporting note {note.title!r} updated={note.updated}")
+        _write_export_file(note_path, note)
+
+        # TODO create new .enex for import with updated content
+
+        if self.count > self.limit:  # preliminary, limit number of notes updated in one run
+            raise RuntimeError(f"reached notes limit ({self.limit})")
+        return
 
     def _update_flickr_image(self, note: Note2, export_enex: bool) -> None:
         """ examine and update photo-note """
@@ -685,8 +762,8 @@ found see:
                 update_flickr_info = True
             elif photo_note.entry_updated:
                 # photo note entry from db, check when it got last updated (or created)
-                age = photo_note.entry_updated.value - datetime.date.today()
-                if age < datetime.timedelta(days=NO_UPDATE_AGE):
+                age = photo_note.entry_updated.value - date.today()
+                if age < timedelta(days=NO_UPDATE_AGE):
                     # avoid updating notes that have been updated recently
                     update_flickr_info = False
                 else:
@@ -732,7 +809,7 @@ found see:
                 stacked_link = pnote_info['all'][image_key]
                 self.notes_db.flickrimages.update_image(
                     pnote_info['photo_note'], stacked_link,
-                    is_primary = False,
+                    is_primary=False,
                     log_changes=debug
                 )
 

@@ -19,7 +19,8 @@ from click_option_group import MutuallyExclusiveOptionGroup, optgroup
 # extending evernote-backup
 from evernote_backup.cli_app_util import ProgramTerminatedError
 from evernote.edam.error.ttypes import EDAMErrorCode, EDAMSystemException
-from evernote_backup.log_util import get_time_txt, init_logging, init_logging_format
+from evernote_backup.log_util import get_time_txt, init_logging  #, init_logging_format
+from . import log_config
 from evernote_backup.cli_app_click_util import (
     DIR_ONLY,
     FILE_ONLY,
@@ -33,8 +34,9 @@ from update_photonotes.log_config import setup_logging
 from . import utils
 from . import cli_app
 
-setup_logging()
-logger = logging.getLogger('updater')
+#setup_logging()
+logger = logging.getLogger('app.cli')
+
 
 @click.group(cls=NaturalOrderGroup)
 @optgroup.group("Verbosity", cls=MutuallyExclusiveOptionGroup)  # type: ignore
@@ -61,7 +63,9 @@ def updater(quiet:bool, verbose:bool) -> None:
     """
 
     init_logging()
-    init_logging_format()
+    # init_logging_format()  # not the log format we want, but ...
+    log_config.setup_logging()
+    logger.info(f"running update_photonotes ...")
 
     if quiet:
         logger.setLevel(logging.ERROR)
@@ -96,6 +100,12 @@ def reset_db():
     required=False,
 )
 @click.option(
+    '--ignore-tags',
+    default="inaccessible",
+    required=False,
+    help="list of tags (comma separeted) to ignore notes for"
+)
+@click.option(
     '--note-title',
     required=False,
 )
@@ -117,15 +127,18 @@ def update_db(
         notebook: str,
         limit: int,
         skip: int = 0,
+        ignore_tags: str = "",
         tag_name: Optional[str] = None,
         note_title: str = None
 ) -> None:
     """ Create photonote either from url passed or the one passed on clipboard """
     options = SimpleNamespace()
     options.tag_name = tag_name
+    options.ignore_tags = ignore_tags
     options.export_dir = None
     options.limit = limit
     options.skip = skip
+    options.stop_after_fixup = 1 if os.getenv("UPDATE_STOP_AFTER_FIXUP") == '1' else -1
     options.debug = os.getenv("DEBUG") == '1'
     options.warn_href_http = False  # True to output warning if http (non https) links found
     options.note_title = note_title
@@ -249,5 +262,5 @@ def main() -> None:
         logger.critical(f"Rate limit reached. Restart program in {time_left}.")
         sys.exit(4)
     except Exception as err:
-        logger.exception("updater failed - {err!r}")
+        logger.exception(f"updater failed - {err!r}")
         sys.exit(1)

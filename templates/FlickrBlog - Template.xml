@@ -12,7 +12,7 @@ images:</div>
 			<br/><br/>
 		</div>
 		<div>more images:
-<br/><span>...</span>
+<br/><span>see ...</span>
 </div>
 		<div>
 			<br/><br/>
@@ -21,12 +21,12 @@ images:</div>
 
 		<hr/>
 		<div>Clip-Quelle:
-<span style="--en-highlight:yellow;background-color: #ffef9e;">${blog_link}</span>
+<span style="text-decoration: line;color:blue">${blog_link}</span>
 		</div>
 		<div>
 			<br/>
 		</div>
-		<div>${today}</div>
+		<div>${today}   updated</div>
 		<hr/>
 		<div>
 <b>${person_info}</b>
@@ -54,13 +54,7 @@ ${blog_props}
 		</div>
 ${albums_list}
 		<hr/>
-		<div>
-			<span style="color:rgb(0, 0, 0);">Galleries:</span>
-		</div>
-${gallery_list}
-		<div>
-			<br/>
-		</div>
+${gallery_block}
 		<div style="text-align:start;">
 			<span style="color:rgb(0, 0, 0);">${timestamp}</span>
 		</div>

@@ -27,11 +27,14 @@ import hashlib
 from lxml import etree
 
 # from flickr_types import FlickrImage  # FUTURE, to lookup photo notes
-from .database import PhotoNotesDB
+from .database import PhotoNotesDB, lookup_note
 from . import utils
+from .note_utils import Note2
+from .blog_info import BlogInfo
 
 import flickr_api
 from flickr_api.objects import Photo, Person
+from .flickr_types import FlickrPhotoBlog, FlickrDate
 from . import flickr_utils
 
 import requests
@@ -95,9 +98,14 @@ class BlogCreator:
         flickr_api.enable_cache(
             self.api_cache
         )
+        # main entry: see create_note
 
     def get_recent_photo(self, user: Person) -> tuple:
-        photo = user.getPhotos(page=1)[0]
+        page_photos = user.getPhotos(page=1)
+        if not page_photos:
+            # rare case, but it happens
+            return None, '??', '??'
+        photo = page_photos[0]
         last_taken = photo.taken
         if last_taken:
             if len(last_taken) > 10:
@@ -148,8 +156,17 @@ class BlogCreator:
         img_file = self.output_path / img_key
         # response = self.session.get(url=s_item["source"])  # unreliable
         if not img_file.is_file():
-            img_file_s = photo.save(str(img_file), s_item['label'])
-            logger.info(f"saved image for blog thumbnail: {img_file_s}")
+            # 2025-07-07  .save is failing with HTTP Error 403: Forbidden
+            # img_file_s = photo.save(str(img_file), s_item['label'])
+
+            img_url = s_item["source"]
+            try:
+                utils.downlaod_image(img_url, img_file)
+                logger.info(f"saved image for blog thumbnail: {img_file}")
+            except Exception as err:
+                logger.warning(f"unable to save image to archive {img_file_s}")
+                img_file = self.output_path.parent / 'dummy_thumbnail.jpg'
+                assert img_file.exists(), f"missing dummy_thumbnail.jpg in {self.output_path.parent}"
         else:
             # use cached image - useful while debugging to reduce api calls
             logger.debug(f"use cached image for blog thumbnail: {img_file}")
@@ -225,11 +242,18 @@ class BlogCreator:
     def get_galleries(self, user: Person, extra_tags: list) -> None:
         """ get list of galleries of user """
         galleries = []
-        for gal_item in user.getGalleries():
+        gal_items = []
+        try:
+            user_galleries = user.getGalleries()
+        except Exception as err:
+            # seldom but it may fail
+            gal_items.append(f"<li>FAILED to extract galleries</li>")
+            user_galleries = []
+
+        for gal_item in user_galleries:
             galleries.append((gal_item.get('count_photos', 0), gal_item))
 
         galleries.sort(reverse=True, key=lambda value: value[0])
-        gal_items = []
         for photo_count, gal_item in galleries:
             gal_title = utils.quote_xml(utils.quote_xml(gal_item['title']))
             # .id, .description, .count_total, .count_views, .url
@@ -238,20 +262,37 @@ class BlogCreator:
             updated = datetime.datetime.fromtimestamp(int(gal_item['date_update'])).isoformat()[:10]
             count_photos = f"{photo_count:,}".replace(',', '.')
             gal_info = f"{gal_title} | {gal_id} | #={count_photos} c={created} u={updated}"
+            # TODO count videos / media  m=
             gal_items.append(f"<li>{gal_info}</li>")
 
         if gal_items:
             extra_tags.append("blog_galleries")
-            self.params['gallery_list'] = "<ul>%s</ul>" % "\n".join(gal_items)
+            gallery_list = "<ul>%s</ul>" % "\n".join(gal_items)
+            self.params['gallery_block'] = f"""\
+<div>
+    <span style="color:rgb(0, 0, 0);">Galleries:</span>
+</div>
+{gallery_list}
+<div>
+    <br/>
+</div>
+"""
         else:
-            self.params['gallery_list'] = "<div><span>No galleries</span></div>"
+            self.params['gallery_block'] = "<!-- no galleries -->"
         return
 
-    def get_albums(self, user: Person) -> None:
+    def get_albums(self, user: Person, blog: Optional[BlogInfo]) -> None:
         """ get list of albums for user """
         self.params['albums_list'] = ''
         albums_list = []
-        for album in user.getPhotosets():
+        try:
+            photosets = user.getPhotosets()
+        except Exception:
+            # rare case but happens, e.g. https://www.flickr.com/people/carsten_tb/
+            self.params['albums_list'] = "<div><span>FAILED to extract albums</span></div>"
+            return
+
+        for album in photosets:
             if album.photos != album.count_photos:
                 logger.warning(f"verify album count: {album.title} #={album.photos} ##={album.count_photos}")
             albums_list.append((album.count_photos, album, ))
@@ -266,7 +307,35 @@ class BlogCreator:
             updated = datetime.datetime.fromtimestamp(int(album.date_update)).isoformat()[:10]
             count_photos = f"{photo_count:,}".replace(',', '.')
             album_info = f"{album_title} | #={count_photos} u={updated}"
-            album_items.append(f"<li>{album_info}</li>")
+            if album.count_videos > 0:
+                album_info += f' m={album.count_videos}'
+            if blog is not None:
+                # detect and report updates
+                entries = [alb for alb in blog.albums if alb['title'] == album.title]
+                if entries:
+                    if len(entries) > 1:
+                        # e.g. Photoset(id=b'72157631270343878', title=b'Uploads')
+                        #  and Photoset(id=b'72157713761603561', title=b'Uploads')
+                        # for Person(id=b'73838904@N04', username=b'ajecaldwell11')
+                        logger.warning(f"detected non-unique photoset title {album.title!r}")
+                        album_info += ' | (not unique)'
+                    else:
+                        entry = entries[0]
+                        if entry.get('#') is None:
+                            # key '#' may be None if only videos
+                            # e.g. '68416291@N05', {'m': 1, 'title': 'Arctic EXPLORATION 2015 SECOND HALF', 'v': 5}
+                            logger.debug(f"altum entry without images: {blog.blog_id} - {entry}")
+                        elif photo_count and photo_count != entry.get('#', 0):
+                            album_info += f" | updated: #={photo_count - entry.get('#')}"
+                elif blog.albums:
+                    # new album? (or lookup issue) - only if there is at least one, i.e. list could be loaded
+                    album_info += ' | new'
+                else:
+                    pass
+            if ' | updated' in album_info or ' | new' in album_info:
+                album_items.append(f"<li><b>{album_info}</b></li>")
+            else:
+                album_items.append(f"<li>{album_info}</li>")
 
         if album_items:
             self.params['albums_list'] = "<ul>%s</ul>" % "\n".join(album_items)
@@ -274,9 +343,21 @@ class BlogCreator:
             self.params['albums_list'] = "<div><span>No albums</span></div>"
         return
 
-    def create_note(self, flickr_url: str) -> bool:
+    def lookup_blognote(self, blog_id: str) -> FlickrPhotoBlog|None:  ## TODO BlogNote
+        blog_key = f"{blog_id}"
+        try:
+            found = self.notes_db.flickrblogs.lookup_blog_by_id(blog_key)
+        except ValueError as exc:   #PhotoBlogNotFound:
+            logger.info(f"no blog-note found for key={blog_key}")
+            return None
+        else:
+            logger.info(f"found blog-note for {blog_key}")
+            return found
+
+
+    def create_note(self, flickr_url: str, no_errors: bool = False) -> bool:
         logger.info(f"create blognote for {flickr_url}")
-        assert flickr_url.startswith('https://www.flickr.com/people/'), "must have a Flickr URL to a blog entry"
+        assert flickr_url.startswith('https://www.flickr.com/people/'), "must have a Flickr URL to a blog entry (www.flickr.com)"
         steps = flickr_url.split('/')
         blog_id = steps[4]
         # note: using spaces in filename allowes easier picking of photo id from Windows Explorer
@@ -295,19 +376,40 @@ class BlogCreator:
         if not user:
             raise ValueError(f"user not found by url={flickr_url}")
 
+        # lookup blog note in photonotes db
+        blog_note = self.lookup_blognote(blog_id)
+        if blog_note is None:
+            blog_note = self.lookup_blognote(user.id)
+
+        if blog_note is not None:
+            note = lookup_note(self.notes_db.store, blog_note.guid_note)
+            blog = BlogInfo()
+            blog_ok = blog.extract(Note2(note), no_errors)
+            if blog_ok:
+                blog.date_verified = FlickrDate.today()
+                # update blog object and flickrblog entry in db, field date_verified
+                self.notes_db.flickrblogs.update_blog(blog)
+        else:
+            logger.info(f"lookup blog note failed for {blog_id!r}")
+            blog = None
+            blog_ok = None
+
         user_data.write_text(json.dumps(user.__dict__, indent=4, default=str), encoding='utf-8')
         # user_info = SimpleNamespace(**json.loads(user_data.read_text()))
-        logger.info(f"lookup by url succeeded, user for {blog_id} is {user.id} / {user.username}")
+        logger.info(f"lookup by url succeeded, user for {blog_id} is {user.id} / {user.username}"
+                    f" (blog in db: {blog.blog_latest_update if blog else '(missing)'}, ok={blog_ok!r})")
 
         # summary for user / blog
         now = datetime.date.today().isoformat()
         photo, last_taken, last_upload = self.get_recent_photo(user)
         count_photos = f"{user.photos_info.get('count', 0):,}".replace(',', '.')
+        blog_info = '##<br/>'
         if last_taken:
-            blog_info = f"{now}: #={count_photos},  t={last_taken},  u={last_upload}"
+            blog_info += f"{now}: #={count_photos},  t={last_taken},  u={last_upload}"
         else:
-            blog_info = f"{now}: #={count_photos},  u={last_upload}"
+            blog_info += f"{now}: #={count_photos},  u={last_upload}"
 
+        # TODO count videos / media  m=
         self.get_description(user)
 
         # provide additional tags for blog note
@@ -323,7 +425,8 @@ class BlogCreator:
             parts = [ user.username, blog_id, ]
         if blog_id != user.id:
             parts.append(user.id)
-        note_title = ' | '.join([p.strip() for p in parts if p.strip()]) + ' | Flickr blog'
+        note_title = '[blog] '
+        note_title += ' | '.join([p.strip() for p in parts if p.strip()])
         note_title = '[new] ' + utils.quote_xml(note_title)
         location = utils.get_safe_property(user, 'location', None)
         if not location:
@@ -350,14 +453,19 @@ class BlogCreator:
         })
 
         self.params['blog_link'] = f'<a href="{flickr_url}">\n{flickr_url}\n</a>'
-        self.get_albums(user)
+        self.get_albums(user, blog)
         self.get_galleries(user, extra_tags)
 
-        self.fetch_blog_thumbnail(blog_id, photo)
-
-        # for en-media item, --en-naturalWidth ...
-        self.params['media_width'] = self.params['preview_width']
-        self.params['media_height'] = self.params['preview_height']
+        if photo is not None:
+            self.fetch_blog_thumbnail(blog_id, photo)
+            # for en-media item, --en-naturalWidth ...
+            self.params['media_width'] = self.params['preview_width']
+            self.params['media_height'] = self.params['preview_height']
+        else:
+            # missing image for blog
+            # for en-media item, --en-naturalWidth ...
+            self.params['media_width'] = '12'
+            self.params['media_height'] = '12'
 
         content = utils.from_template(self.template_file.with_suffix(".xml"), self.params)
         self.params['content'], has_error = utils.validate_content(content)
