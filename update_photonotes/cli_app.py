@@ -71,7 +71,34 @@ def update_db(
     options.db_path = db_path
     notes_db = get_notes_db(db_path)
 
-    ok = NotesUpdater(notes_db, options).update(notebook)
+    updater = NotesUpdater(notes_db, options)
+    ok = updater.update(notebook)
+
+    if updater.cleanup:
+        # generate HTML page, add link to log only
+        cleanup_html_path = db_path.parent / "cleanup.html"
+        en_uid = "8066241"  # TODO from configuration
+        en_shard = "s74"
+        nb_id = '1adf17cc-7b03-8bdb-d1c3-c20e9b5e0810'
+        html = ['<html><body>']
+        logger.info(f"cleanup required for {len(updater.cleanup)} blog notes")
+        for note_title, info, note_guid, err_info in updater.cleanup:
+            #  generate URL to open note
+            # https://dev.evernote.com/doc/articles/note_links.php
+            # e.g. evernote:///view/8066241/s74/f9ae684b-345c-411c-a691-364a61bd6a96/4ea58ea9-d385-7c33-4603-c69c1282d87a
+            # note_url = f"evernote:///view/{en_uid}/{en_shard}/{note_guid}/{nb_id}"
+            # or EN link:  https://www.evernote.com/shard/s74/nl/8066241/1e383490-de07-4032-ba78-00956c5683e6
+            note_url = f"https://www.evernote.com/shard/{en_shard}/nl/{en_uid}/{note_guid}"
+            html.append(f'<h4>{note_title:.120}</h4>')
+            html.append(f'<p>{note_url}</p>')
+            html.append(f'<p>{info} - {err_info}</p>')
+            html.append(f'<p>.</p>')
+
+            logger.info(f"{note_title:.20}\t{info}\t{note_guid}")
+        html.append('</body></html>')
+        cleanup_html_path.write_text('\n'.join(html), encoding='utf-8')
+        logger.info(f"cleanup report see {cleanup_html_path}")
+
     if ok is True:
         logger.info("update_db completed.")
     else:
@@ -109,7 +136,7 @@ def create_note(options: SimpleNamespace, flickr_url: Optional[str] = None, ) ->
 
     if "/people/" in url:
         logger.info(f"creating photonote for user's blog from URL {url!r}")
-        ok = BlogCreator(notes_db, options).create_note(url)
+        ok = BlogCreator(notes_db, options).create_note(url, no_errors=True)
     elif "/photos/" in url:
         logger.info(f"creating photonote for photo from URL {url!r}")
         ok = NoteCreator(notes_db, options).create_note(url)

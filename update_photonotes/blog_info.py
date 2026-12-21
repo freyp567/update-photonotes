@@ -85,9 +85,15 @@ class BlogInfo:
         self.galleries = []
         self.timestamp = None
         self.note_tags = None
+        self.requires_cleanup = None
 
-    def extract(self, note: Note2) -> bool:
+    def extract(self, note: Note2, no_errors: bool = False) -> bool:
         self.note_title = note.title
+
+        if not note.title.startswith('[blog] '):
+            logger.warning(f"{note.title} - old style title, missing title prefix [blog]")
+            # FUTURE: self.requires_cleanup = (f"{note.title}", "prefix_missing", note.en_note.guid, "title prefix missing")
+
         title2 = note.title.split('|', 1)[1]
         # avoid troubles with exotic user names, e.g. 'P@tH Im@ges | 137473925@N08 | Flickr blog'
         user_id = [info for info in title2.split('|') if '@' in info]
@@ -107,21 +113,28 @@ class BlogInfo:
         content = get_note_content(note.en_note.content)
         root = etree.fromstring(content)
         try:
-            return self._extract_blog_info(root)
+
+            result = self._extract_blog_info(root, no_errors)
+            return result
 
         except BlogNoteRequiresCleanup as exc:
-            logger.error(f"{exc}")  # single line, for easier grepping
+            logger.error(f"{note.title} - {exc}")  # single line, for easier grepping
+            self.requires_cleanup = (f"{note.title}", "cleanup", note.en_note.guid, str(exc))
             return False
 
         except ValueError as exc:
             logger.error(f"failed to extract blog info from {note.title!r}:\n  {exc}")
+            self.requires_cleanup = (f"{note.title}", "ValueError", note.en_note.guid, str(exc))
             return False
 
         except Exception as exc:
             logger.exception(f"failed to extract blog info from {note.title!r} - {exc}")
+            self.requires_cleanup = (f"{note.title}", "Exception", note.en_note.guid, str(exc))
             return False
 
     def _extract_isodate(self, node: etree.Element) -> datetime:
+        if not node.text:
+            return None
         value = node.text.strip()
         return self._extract_isodate_text(value)
 
@@ -181,7 +194,7 @@ class BlogInfo:
         if node.tag != 'div':
             # DEBUG examine context: xml = self._extract_xml(node.getprevious())
             logger.error(f"extract_moreimage failed, expect <div> but got <{node.tag}>")
-            raise BlogNoteRequiresCleanup(f"blog note requires cleanup (moreimages): {self.note_title}")
+            raise BlogNoteRequiresCleanup(f"extract moreimage failed in <{node.tag}>")
 
         pos = 'before'
         prefix = (node.text or '').strip()
@@ -234,8 +247,14 @@ class BlogInfo:
                 image_info[pos].append(text)
             elif subnode.tag == 'b':
                 image_info[pos].append(self._extract_xml(subnode))
+            elif subnode.tag == 'u' and not subnode.text:
+                # blank line tagged from collected faves
+                # <u><span style="--en-markholder:true;"><br/></span></u>
+                # TODO extract faves / favs / show summary link
+                continue
             else:
-                raise ValueError(f'troubles with moreimages handling, element {subnode.tag}')
+                # xml = etree.tostring(subnode.parent)  # add utility to mark for subnode
+                raise BlogNoteRequiresCleanup(f'troubles with moreimages handling, element {subnode.tag}')
 
         if 'href' not in image_info:
             if 'before' in image_info:
@@ -268,8 +287,11 @@ class BlogInfo:
         if 'shape' in keys:
             assert node.attrib['shape'] == 'rect'
             keys.discard('shape')
+        if 'title' in keys:
+            keys.discard('title')
         # all consumed?
-        assert not keys, f"unhandled image anchor attrib: {keys}"
+        if keys:
+            raise ValueError(f"unhandled image anchor attrib: {keys}")
         return image_info
 
     def _extract_image_info(self, node: etree.Element) -> dict:
@@ -281,14 +303,27 @@ class BlogInfo:
         pos = 'before'
         for subnode in node.getchildren():
             if subnode.tag == 'a':
-                assert pos == 'before', "expect single link per image"
+                if pos != 'before':
+                    # log self.note_title, ...
+                    context = etree.tostring(node).decode()  #TODO generalize context extraction - self._extract_xml(node)
+                    raise BlogNoteRequiresCleanup("expect single link per image", context)
                 image_info.update(self._extract_image_link(subnode))
                 pos = 'after'
             elif subnode.tag == 'span':
                 style = subnode.attrib.get('style') or ''
-                if pos == 'after' and style.startswith('--en-highlight:yellow'):
+                if pos == 'after' and (style.startswith('--en-highlight:yellow')
+                                       or style.startswith('--en-highlight:purple')):
                     # expect image id after link
-                    assert len(subnode.getchildren()) == 0
+                    if len(subnode.getchildren()) == 1:
+                        subnode = subnode.getchildren()[0]
+                        # sometimes, we have doubled spans around image id
+                        if subnode.tag != 'span':
+                            xml = self._extract_xml(subnode)
+                            raise BlogNoteRequiresCleanup(f"unexpected elemeint on image info", xml)
+
+                    if len(subnode.getchildren()) != 0:
+                        xml = self._extract_xml(subnode)
+                        raise BlogNoteRequiresCleanup(f"images in section before ", xml)
                     image_id = subnode.text.strip()
                     if not image_id.isdigit():
                         logger.error(f"invalid image_id: {image_id!r}")
@@ -338,28 +373,32 @@ class BlogInfo:
         for subnode in node.getchildren():
             assert subnode.tag == 'li', "expect list item for album list"
             info = self._extract_node_text(subnode)
+            if info == 'No albums':
+                logger.info(f"blog without albums")
+                return
+
             # split into parts
             # e.g. 'Blumen Flower | #=379 u=2023-04-22'
-            props = info.split('|')
-            if len(props) < 2:
-                raise ValueError(f"cannot interpret album info: {info!r}")
-            elif len(props) > 2:
-                # album title may have '|', handle properly
-                pos = [ pos for pos,p in enumerate(props) if p.strip().startswith('#')]
-                if len(pos) != 1:
-                    # unable to determine album info (photo count, ...)
-                    raise ValueError(f"unable to exgtract album info from title: {info!r}")
-                pos = pos[0]
-                album_title = '|'.join(props[:pos])
-                extras = '|'.join(props[pos+1:]).strip()
-                props = props[pos].strip()
+            album_parts = info.split('| #')
+            if len(album_parts) > 1:
+                album_title, album_info = info.split('| #')
             else:
-                album_title = props[0]
-                props = props[1].strip()
+                info = self._extract_node_text(node)
+                raise BlogNoteRequiresCleanup(f"failed to extract album info from: {info!r}")
+            album_title = album_title.strip()
+            if not album_info:
+                raise BlogNoteRequiresCleanup(f"missing album info: {info!r}")
+            props = album_info.split('|')
+            if len(props) > 2:
+                raise BlogNoteRequiresCleanup(f"cannot interpret album info: {info!r}")
+            if len(props) == 2:
+                extras = props[1].strip()
+            else:
                 extras = ''
+            props = '#' + props[0]
 
             album_info = self._extract_album_item_info(props)
-            album_info['title'] = album_title.strip()
+            album_info['title'] = album_title
             if extras:
                 # e.g. 'updated: #=-79'
                 album_info['extras'] = extras
@@ -409,7 +448,9 @@ class BlogInfo:
         for keyword, key in keywords:
             if keyword in value2:
                 parts = value2.split(keyword)
-                assert len(parts) == 2
+                if len(parts) != 2:
+                    logger.error(f"unable to extract from old album section")
+                    raise BlogNoteRequiresCleanup(f"old style album section")
                 part0 = parts[0].strip()
                 pos = len(part0)
                 while pos > 0 and (part0[pos-1].isdigit() or part0[pos-1] in (',', '.')):
@@ -417,8 +458,7 @@ class BlogInfo:
                 count = part0[pos:]
                 if not count.isdigit():
                     # normalize int value
-                    count = count.replace(',', '')
-                    count = count.replace('.', '')
+                    count = count.replace(',', '').replace('.', '')
                     assert count.isdigit(), f"unexpected int value: {count} in {value!r}"
                 info[key] = int(count)
                 part0 = part0[:pos]
@@ -427,17 +467,21 @@ class BlogInfo:
                     break
                 value2 = value2
         if value2:
-            logger.warning(f"unrecognized item in albums info: {value2} - {value!r}")
+            raise BlogNoteRequiresCleanup("unrecognized item in albums section: "
+                                          f"{value2} - {value!r}")
         return info
 
-    def _extract_blog_info(self, root: etree.Element) -> bool:
+    def _extract_blog_info(self, root: etree.Element, no_errors: bool = False) -> bool:
         """ extract information from content of a blog note """
         section = 'start'
         albumold_title = None
+        have_albumsold = False
+        have_albumsnew = False
+        have_thumbnail = False
         for node in root.getchildren():
-            if os.getenv('DEBUG_LOCATION') == '1':
+            if os.getenv('DEBUG_LOCATION') == self.guid_note :
                 # for hard to find locations, output nodes iterated
-                logger.info(f"| {etree.tostring(node)}")
+                logger.info(f"| {section} | {etree.tostring(node)}")
 
             if node.tag == 'div' and self._is_empty(node):
                 # ignore empty divs, they are for readability only
@@ -447,6 +491,13 @@ class BlogInfo:
             if self.note_updated is None:
                 assert node.tag == "div", "expect first div to hold date of last update"
                 self.note_updated = self._extract_isodate(node)
+                continue
+
+            if self._is_marker(node, 'see images:'):
+                # old style note, should be 'images:' only now  ## FUTURE raise cleanup exception
+                logger.warning(f"use of old-style marker 'see images:' in section {section}")
+                assert section == 'start', f"images in mode {section}"
+                section = 'images'
                 continue
 
             if self._is_marker(node, 'images:'):
@@ -460,7 +511,7 @@ class BlogInfo:
                     logger.warning(f"no images in blog note {self.note_title!r}")
                     # happens, sometimes
                 elif section != 'moreimages':
-                    raise ValueError(f"more images in mode {section}")
+                    raise BlogNoteRequiresCleanup(f"more images in section {section}")
                 section = 'moreimages'
                 continue
 
@@ -473,8 +524,10 @@ class BlogInfo:
                 else:
                     # e.g.  introductory 'images:' not found, e.g. because misspelled (as 'image:')
                     xml = self._extract_xml(node)
-                    logger.error(f"unexpected text in start section: {xml}")
-                    raise BlogNoteRequiresCleanup(f"blog note requires cleanup (start): {self.note_title}")
+                    # TODO generalize logging if cleanup required
+                    logger.error(f"unexpected text in {self.guid_note} section {section}: "
+                                 f"{self.note_title} \n{xml:.320}")  ##TODO reduce fragment size
+                    raise BlogNoteRequiresCleanup(f"unexpected text in section start", xml)
 
             if section == 'images':
                 self._extract_images(node)
@@ -517,7 +570,8 @@ class BlogInfo:
                 if node.tag == 'div':
                     updated = self._extract_blog_updates(node)
                     if updated is None:
-                        raise ValueError(f"invalid entry in section blogupdates")
+                        xml = self._extract_xml(node)
+                        raise BlogNoteRequiresCleanup(f"invalid entry in section blogupdates", xml)
                     if not self.blog_latest_update:
                         self.blog_latest_update = updated
                     continue
@@ -568,7 +622,12 @@ class BlogInfo:
                     continue
                 elif node.tag == 'en-media':
                     self.bloginfo_xml.append(self._extract_xml(node))
+                    if have_thumbnail:
+                        raise ValueError('found more than one Thumbnail')
+                    have_thumbnail = True
                     continue
+                elif node.tag == 'img':
+                    raise ValueError("expect en-medium, not img")
                 elif node.tag == 'hr':
                     section = 'blogdesc'
                     if not self.blog_id:
@@ -576,9 +635,19 @@ class BlogInfo:
                     continue
 
             if section == 'blogdesc':
-                if node.tag in ('div', 'h4', 'ul', 'ol'):
-                    self.blogdesc_xml.append(self._extract_xml(node))
+                if node.tag in ('div', 'h4', 'h3', 'h2', 'ol'):
+                    desc_text = self._extract_xml(node)
+                    self.blogdesc_xml.append(desc_text)
                     continue
+                elif node.tag == 'ul':
+                    desc_text = self._extract_xml(node)
+                    if '<li><div>First date:' in desc_text:
+                        # missing blog properties, so skip section to next
+                        section = 'blogprops'
+                    else:
+                        self.blogdesc_xml.append(desc_text)
+                        continue
+
                 elif node.tag == 'hr':
                     # sometimes, there may be more than one <hr> in the description section
                     if node.getnext().tag == 'ul':
@@ -602,6 +671,7 @@ class BlogInfo:
                     continue
 
             if section == 'albums':
+                have_albumsnew = True
                 if node.tag == 'div':
                     node_text = self._extract_node_text(node)
                     if node_text.startswith("Albums"):
@@ -612,6 +682,7 @@ class BlogInfo:
                         continue
 
                     # have old style album list
+                    have_albumsnew = False
                     section = 'albumsold'
 
                 elif node.tag == 'h4':
@@ -627,6 +698,7 @@ class BlogInfo:
                     continue
 
             if section == 'albumsold':
+                have_albumsold = True
                 if node.tag == 'div':
                     div_text = self._extract_node_text(node)
                     if div_text == '':
@@ -644,6 +716,11 @@ class BlogInfo:
 
                     if div_text in ('Galleries:',):
                         section = 'galleries'
+
+                    if div_text.startswith('Album:'):
+                        # ignore line starting with this prefix
+                        assert not self.albums, "text {div_text!r} unexpected inside albums list"
+                        continue
 
                     else:
                         album_info = self._extract_albumold_item_info(div_text)
@@ -701,7 +778,7 @@ class BlogInfo:
                     if node_text.startswith('Galleries'):
                         # for a yet unknown reason lxml repeats section # HACK
                         # assert len(self.galleries) > 0 or self.galleries is None
-                        raise ValueError(f"troubles with galleries extraction")
+                        raise BlogNoteRequiresCleanup(f"troubles with galleries extraction")
                     if node_text == '.':
                         continue
                     self.timestamp = self._extract_timestamp(node_text)
@@ -710,27 +787,43 @@ class BlogInfo:
                     section = 'afterend'
                 elif node.tag == 'ul':
                     # for a yet unknown reason lxml repeats section - see note above (issue with iterwalk??)
-                    assert len(self.galleries) > 0 or self.galleries is None
+                    # assert len(self.galleries) > 0 or self.galleries is None
+                    node_text = self._extract_node_text(node)
+                    if self.galleries is not None and len(self.galleries) == 0:
+                        raise BlogNoteRequiresCleanup(f"detected repeated gallery section")
+                    else:
+                        # FUTURE: raise BlogNoteRequiresCleanup(...)
+                        logger.warning(f"unhandled text in gallery section - {node_text}")
+                    continue
+                elif node.tag == 'hr':
+                    # ignore extra hr before note last updated info
                     continue
 
-            if section is 'afterend':
+
+            if section == 'afterend':
                 xml = self._extract_xml(node)
-                raise ValueError(f'unexpected text at end: {xml}')
+                raise BlogNoteRequiresCleanup(f'unexpected text at end: {xml}')
 
             xml = self._extract_xml(node)
             # this can happen for old-style blog notes, with list of albums not formatted as list
             # happens also if note is incomplete, e.g. missing essential parts (list of albums)
             # or status section is missing (e.g. in very old blog notes)
             # the best advice here is to recreate the blog note or clean up the old note
-            logger.error(f"detected unhandled element in {section}:\n  {xml}")
-            raise BlogNoteRequiresCleanup(f"blog note requires cleanup (unhandled): {self.note_title}")
+            logger.error(f"unhandled element in section {section}:\n  {xml:.120}")
+            if not no_errors:
+                raise BlogNoteRequiresCleanup(f"unhandled element in section {section}")
 
+        if not no_errors:
+            if have_albumsold:
+                raise BlogNoteRequiresCleanup(f"detected old style albums section")
+            if not have_albumsnew:
+                raise BlogNoteRequiresCleanup(f"missing albums section")
+            if not have_thumbnail:
+                raise BlogNoteRequiresCleanup(f"missing thumbnail image")
+            if not self.properties:
+                raise BlogNoteRequiresCleanup(f"missing blog properties (Joined, First date, ...)")
         return True
 
     def generate(self):
         """ generate html content for a blog note """
         return None  # TODO future
-
-# TODO
-# Alan Cressler | alan_cressler | 7449293@N02 | Flickr blog
-# fails to dected timestamp at end

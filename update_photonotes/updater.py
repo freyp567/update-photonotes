@@ -48,9 +48,11 @@ class NotesUpdater:
         self.safe_paths = SafePath(options.export_dir, True)
         self.options = options
         self.limit = options.limit
+        self.stop_after_fixup = options.stop_after_fixup
         self.count = None
         self.pos = 0
         self.warnings = {}  # categorized list of warnings
+        self.cleanup = []
 
     def update(self, notebook: str) -> None:
         self.count = 0
@@ -147,6 +149,8 @@ class NotesUpdater:
             print(f"[see] - {div_info}")  ## debugging
 
             found = div.xpath("span", _style="--en-highlight:yellow")
+            if not found:
+                found = div.xpath("span", _style="--en-highlight:purple")
             if found:
                 assert len(found) == 1, f"found multiple highlight sections in see-info div: {div_info}"
                 found = found[0].text
@@ -625,12 +629,17 @@ found see:
                 continue  # ignore notes without tags
 
             for ignore_tag in self.options.ignore_tags.split(','):
+                # e.g. notes tagged 'inaccessible'
                 if ignore_tag in note.tagNames:
                     logger.debug(f'skip note tagged {ignore_tag}: {note2}')
                     continue
 
             if self.options.tag_name and self.options.tag_name not in note.tagNames:
                 logger.info(f"skip note {self.pos} not having desired tag name")
+                continue
+
+            if self.options.note_title and self.options.note_title not in note.title:
+                logger.info(f"skip note {self.pos} not matching title constraint - {note.title}")
                 continue
 
             # classify note depending on tags
@@ -647,7 +656,7 @@ found see:
                 if self.options.skip > 0:
                     # for testing skip first N notes
                     if not self.options.debug:
-                        logger.warning(f"skipping note {self.pos}: {note.title}")
+                        logger.warning(f"#={self.pos}: skipping note: {note.title}")
                     self.options.skip -= 1
                     continue
 
@@ -655,11 +664,13 @@ found see:
                     logger.info(f"ignore deleted note {note2}")
                     continue
 
-                # for debugging, it is sometimes useful to be able to pick a photo-note by title
-                if self.options.note_title and self.options.note_title not in note.title:
-                    continue
-                handler(note2, export_enex)
+                if self.limit >= 0:
+                    self.limit -= 1
+                    if self.limit <= 0:
+                        logger.warning(f"terminating prematurely at pos={self.pos}")
+                        break
 
+                handler(note2, export_enex)
 
         return
 
@@ -670,6 +681,18 @@ found see:
         blog = BlogInfo()
         if not blog.extract(note):
             logger.debug(f"blog info extraction incomplete")
+            note_info = blog.user_id or blog.note_title
+            if note_info.endswith('| Flickr blog'):
+                note_info = ''.join(note_info.split('|')[:-1])
+
+        if blog.requires_cleanup:
+            self.cleanup.append(blog.requires_cleanup)
+            if self.stop_after_fixup > 0:
+                self.stop_after_fixup -= 1
+            if self.stop_after_fixup == 0:
+                logger.warning(f"stopping update after fixup count reached (cleanup #={len(self.cleanup)})")
+                self.limit = 1  # force stop
+            # using stop_after_fixup=-1 will not stop
 
         # use FlickrPhotoBlog?
         if blog.blog_id is not None:
@@ -678,7 +701,10 @@ found see:
 
         if blog.timestamp is None:
             # extraction of blog info not fully successfull - old style or incomplete
+            logger.info(f'#={self.pos}: blog info incomplete for {note}')
             return
+
+        logger.info(f'#={self.pos}: blog info OK for {note}')
 
         # update note content
         note_content = self._update_blog(blog)

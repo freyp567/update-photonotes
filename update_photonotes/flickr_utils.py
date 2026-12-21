@@ -64,7 +64,7 @@ def get_credentials():
 
 
 def get_firstdate(user: Person) -> str:
-    value = user.photos_info["firstdate"]
+    value = user.photos_info.get("firstdate")
     if value:
         value = datetime.fromtimestamp(int(value))
         value = value.strftime("%Y-%m-%d")
@@ -122,7 +122,14 @@ def get_license_info(photo: Photo) -> str:
         # '8': 'License Type 8',
         '9': 'CC0 1.0 Public Domain',
         '10': 'Public Domain Mark 1.0',
-        # '11': 'License Type 11',
+        # 2025-06 new CC version 4 licenses
+        '11': 'CC BY 4.0', # https://creativecommons.org/licenses/by/4.0/deed.en
+        '12': 'CC BY-SA 4.0', # https://creativecommons.org/licenses/by-sa/4.0/deed.en
+        '13': 'CC BY-ND 4.0', # https://creativecommons.org/licenses/by-nd/4.0/deed.en
+        '14': 'CC BY-NC 4.0', # https://creativecommons.org/licenses/by-nc/4.0/deed.en
+        '15': 'CC BY-NC-SA 4.0', #
+
+        '16': 'CC BY-NC-ND 4.0', # https://creativecommons.org/licenses/by-nc-nd/4.0/deed.en
         #
         #
     }.get(photo.license)
@@ -212,4 +219,5 @@ class CountingAPIcallsCache(flickr_api.cache.SimpleCache):
         cache_map[method_name] = cache_map.get(method_name, 0) +1
 
         return found
+
 

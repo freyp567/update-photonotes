@@ -21,12 +21,12 @@ images:</div>
 
 		<hr/>
 		<div>Clip-Quelle:
-<span style="--en-highlight:yellow;background-color: #ffef9e;">${blog_link}</span>
+<span style="text-decoration: line;color:blue">${blog_link}</span>
 		</div>
 		<div>
 			<br/>
 		</div>
-		<div>${today}</div>
+		<div>${today}   updated</div>
 		<hr/>
 		<div>
 <b>${person_info}</b>

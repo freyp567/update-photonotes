@@ -138,6 +138,7 @@ def update_db(
     options.export_dir = None
     options.limit = limit
     options.skip = skip
+    options.stop_after_fixup = -1  #TODO make configurable
     options.debug = os.getenv("DEBUG") == '1'
     options.warn_href_http = False  # True to output warning if http (non https) links found
     options.note_title = note_title

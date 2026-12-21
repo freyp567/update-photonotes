@@ -15,7 +15,7 @@ import traceback
 from pathlib import Path
 import hashlib
 import csv
-from ratelimit import limits, sleep_and_retry  ### TODO need sleep_and_retry?
+from ratelimit import limits
 
 from .database import PhotoNotesDB, lookup_note
 from .flickr_types import FlickrPhotoNote
@@ -29,7 +29,7 @@ from evernote.edam.type.ttypes import Note
 import flickr_api
 from flickr_api.objects import Person, Photo, FlickrList
 import requests
-import requests_cache  # usefulness for flickr API? looks like Flicker prenvents caching
+import requests_cache
 import fake_useragent
 
 
@@ -62,7 +62,7 @@ class NoteCreator:
             self.base_path = options.db_path.parent / "update_photonotes"
         else:
             self.base_path = target_dir
-        assert self.base_path.is_dir(), "missing directory: {self.base_path"
+        assert self.base_path.is_dir(), f"missing directory: {self.base_path}"
 
         if os.getenv("DEBUG") == '1' or os.getenv("LOGLEVEL") == "DEBUG":
             # for debugging flickr API lookups
@@ -77,12 +77,11 @@ class NoteCreator:
         self.template_file = template_dir / template_name
         assert self.template_file.is_file(), f"missing template {template_name}"
 
-        self.import_path = self.base_path / "import"
-        self.import_path.mkdir(exist_ok=True)
+        self.import_path = self.get_enex_import_path()
 
         flickr_utils.authenticate(use_auth_session=options.use_auth_session)
         if os.environ.get('REQUESTS_CACHE') != '1':
-            self.session = requests.session()
+            self.session = requests.sessions.Session()
         else:
             # cache as much as we can to reduce number of API calls
             # but useful only while debugging and repeatedly call methods for same url
@@ -102,24 +101,35 @@ class NoteCreator:
             self.api_cache
         )
 
+    def get_enex_import_path(self):
+        if os.environ.get("ENEX_IMPORT"):
+            import_path = Path(os.environ["ENEX_IMPORT"])
+            assert import_path.is_dir(), f"missing ENEX_IMPORT path={import_path}"
+            if os.environ.get("ENEX_IMPORT_NO_MONTHDIR") != '1':
+                # subdir per month
+                import_path = import_path / datetime.datetime.now().strftime("%Y-%m")
+        else:
+            import_path = self.base_path / "import"
+        import_path.mkdir(exist_ok=True)
+        return import_path
+
     def pick_size(self, sizes, candidates):
         all_size_labels = set(sizes.keys())
         for size_label in candidates:
             if size_label in all_size_labels:
                 s_item = sizes[size_label]
                 img_key = Path(s_item["source"].split('/')[-1])
-                return img_key, s_item
+                return img_key, s_item, s_item["source"]
         logger.warning(f"missing sizes: {candidates} - have {all_size_labels}")
-        return None, {}
+        return None, {}, None
 
     def get_license_info(self, photo: Photo, note_tags: list) -> None:
         self.params['license'] = photo.license
         license_info = flickr_utils.get_license_info(photo)
         if not license_info:
-            logger.info(f"unknown license_id={photo.license!r} for {photo.urls}")
+            logger.warning(f"unknown license_id={photo.license!r} for {photo.urls}")
             note_tags.add("license-other")
             license_info = f'unknown License Type {photo.license}'
-            raise ValueError('TODO examine license type {photo.license}')
         elif photo.license != '0':
             note_tags.add("freepic")
             note_tags.add("license-%s" % license_info.replace('CC ', 'CC_').replace(' ', ''))
@@ -128,7 +138,20 @@ class NoteCreator:
         if license_info and photo.license != '0':
             self.params['license_text'] = f"License: {license_info}"
         else:
+            license_info = 'restricted'
             self.params['license_text'] = ""
+
+        if not license_info or 'unknown' in license_info:
+            license_path = self.import_path / "unknown_flickr_license.json"
+            logger.info(f"output license warning to {license_path}")
+            if license_path.is_file():
+                license_info = json.loads(license_path.read_text(encoding='utf-8'))
+            else:
+                license_info = {}
+            photo_items = license_info.get(str(photo.license), [])
+            photo_items.append(photo.urls)
+            license_info[str(photo.license)] = photo_items
+            license_path.write_text(json.dumps(license_info), encoding='utf-8')
         return
 
     def lookup_photo(self, user, photo_id):
@@ -282,7 +305,8 @@ class NoteCreator:
 
     # throttle API calls to stay below limit of 3600 calls per hhour
     @limits(calls=LIMIT_PHOTOS_COUNT, period=LIMIT_PHOTOS_INTERVAL)
-    def get_photo_info(self, photo: Photo, pos: int) -> dict:  ##TODO obsolee?
+    def get_photo_info(self, photo: Photo, pos: int) -> dict:
+        assert False, "assume get_photo_info is obsolete"  ##TODO obsolee?
         photo_title = photo.title or ''
         logger.debug(f"{pos} | {photo.id} - {photo_title!r}")
         photo_description = photo.description or ''
@@ -375,9 +399,12 @@ class NoteCreator:
         if photo.takenunknown == '0':
             photo_taken = photo_taken
         elif photo.takenunknown == '1':
-            photo_taken += ' (unknown)'
+            photo_taken += '? '
         else:
-            photo_taken += f' (unknown-{photo.takenunknown})'
+            photo_taken += f' (?{photo.takenunknown})'
+
+        logger.info(f"flickr photo {img_key} date-taken={photo_taken}")
+
         lastupdate = datetime.datetime.fromtimestamp(photo.lastupdate)
         # .posted ?
         description = flickr_utils.cleanup_description(photo.description)
@@ -416,11 +443,21 @@ class NoteCreator:
             logger.debug(f"picked size {s_item['label']} for preview: {img_key}")
             self.params['preview_width'] = s_item['width']
             self.params['preview_height'] = s_item['height']
+            source_url = s_item['source']
 
+            img_file_s = None
             img_file = img_path / img_key
             # response = self.session.get(url=s_item["source"])  # unreliable
             if not img_file.is_file():
-                img_file_s = photo.save(str(img_file), s_key)  # save preview
+                try:
+                    # .save fails with HTTP Error 403: Forbidden, so disabled
+                    #img_file_s = photo.save(str(img_file), s_key)  # save preview # 2025-07 no longer available
+                    utils.downlaod_image(source_url, img_file)
+                    img_file_s = img_file
+
+                except Exception as err:
+                    img_file = self.base_path / 'dummy_thumbnail.jpg'
+                    img_file_s = img_file
             else:
                 # use cached image
                 img_file_s = str(img_file)
@@ -474,19 +511,28 @@ class NoteCreator:
         # archive image (size Large or Medium)
         archive_name = "(not archived)"
         archive_path = Path(os.environ["PHOTO_ARCHIVE"]) if os.environ.get("PHOTO_ARCHIVE") else None
-        img_key_item, s_size = self.pick_size(sizes, ("Large", "Medium"))
+        s_accept = (os.environ.get("IMGSIZE", "") or "Large,Medium").split(',')
+        img_key_item, s_size, source_url = self.pick_size(sizes, s_accept)
         if s_size:
             key_parts = str(img_key_item).split('_')
-            archive_name = f"{user.id} {photo.id} {'_'.join(key_parts[1:])}"
+            archive_name = f"{user.id} {photo.id} {key_parts[-1]}"
             if blog_id != user.id:
                 archive_name = f"{blog_id} {archive_name}"
             logger.info(f"image is {img_key_item} size={s_size['label']} ...")
             if archive_path is not None:
-                archive_path = archive_path / datetime.datetime.now().strftime("%Y-%m")
-                archive_path.mkdir(exist_ok=True)
+                if os.environ.get("PHOTO_ARCHIVE_NO_MONTHDIR") != '1':
+                    archive_path = archive_path / datetime.datetime.now().strftime("%Y-%m")
+                    archive_path.mkdir(exist_ok=True)
                 img_file_a = archive_path / archive_name
                 if not img_file_a.is_file():
-                    photo.save(str(img_file_a), s_size['label'])
+                    try:
+                        utils.downlaod_image(source_url, img_file_a)
+                        logger.info(f"archive image is '{img_file_a}'")
+                    except Exception as err:
+                        logger.warning(f"unable to download image to archive {img_file_a}")
+                        logger.error(f"download_image err={err}")
+                else:
+                    logger.info(f"archive image is '{img_file_a}' (cached)")
             else:
                 archive_path = None
 
@@ -536,7 +582,8 @@ class NoteCreator:
     def lookup_photonote(self, blog_id: str, photo_id: str) -> Optional[FlickrPhotoNote]:
         image_key = f"{blog_id}|{photo_id}"
         try:
-            found = self.notes_db.flickrimages.lookup_image(image_key, is_primary=None)  # TODO use is_priamary=True
+            found = self.notes_db.flickrimages.lookup_image(image_key, is_primary=None)
+            # TODO use is_primary=True
         except PhotoNoteNotFound:
             logger.debug(f"no photo-note found for image key={image_key}")
             return None
@@ -635,9 +682,14 @@ error details:
         # else:
         # have too little advantage in caching user data to be worth the hazzle, so commented out
 
-        user = flickr_api.Person.findByUrl(flickr_url)
-        if not user:
-            raise ValueError(f"user not found by url={flickr_url}")
+        try:
+            user = flickr_api.Person.findByUrl(flickr_url)
+            if not user:
+                raise ValueError(f"user not found by url={flickr_url}")
+        except TypeError as err:
+            # e.g. TypeError("'Response' object is not subscriptable") caused by 429 Too Many Requests
+            logger.error("unable to lookup user")
+            raise ValueError(f"unable to use flickr api to lookup user by url={flickr_url}")
 
         user_data.write_text(json.dumps(user.__dict__, indent=4, default=str), encoding='utf-8')
         # user_data_c = SimpleNamespace(**json.loads(user_data.read_text()))
@@ -651,6 +703,7 @@ error details:
         if self._lookup_cache.is_large_site(user):  # use max value for per_page for large site
             per_page = IMAGES_PER_PAGE
         photos = user.getPhotos(
+            ## per_page=
             page=page,
             safe_search=3,
             # min_upload_date, max_upload_date,
@@ -658,6 +711,7 @@ error details:
             extras=['dateuploaded', 'datetaken', 'date_upload', 'date_taken'],
             per_page=per_page,
         )
+        # TODO count number of visible photos
         if len(photos) == 0:
             # rare but may happen
             logger.warning(f"user {user.id} / {user.username!r}  has no (published) photos")

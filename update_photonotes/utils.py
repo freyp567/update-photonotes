@@ -8,6 +8,8 @@ from pathlib import Path
 
 import dotenv
 from lxml import etree
+import requests
+import fake_useragent
 
 import logging
 logger = logging.getLogger('utils')
@@ -42,8 +44,17 @@ def quote_xml(value):
         return value
     xml = value
     if '&' in xml:
-        assert '&#' not in xml
+        if '&#' in xml:
+            # &#039;
+            count = xml.count('&#')
+            ##pos = xml.find('&#')  ##TODO cleanup
+            ##print(f"found XML charrefs in XML at {xml[pos - 10:pos - 1]}|{xml[pos:pos + 10]} ({count})")
+            xml = xml.replace('&#', '!!!#')
+        else:
+            count = 0
         xml = xml.replace('&', '&amp;')
+        if count > 0:
+            xml = xml.replace('!!!#', '&#')
     xml = xml.replace('<', '&lt;')
     xml = xml.replace('>', '&gt;')
     return xml
@@ -126,3 +137,13 @@ def get_int_value(value: str) -> int | None:
         return int(value)
     except ValueError:
         return None
+
+
+def downlaod_image(img_url, img_file):
+    headers = {'User-Agent': fake_useragent.UserAgent().chrome}
+    response = requests.get(img_url, headers=headers)
+    if response.status_code != 200:
+        print(f"failed to fetch image from {img_url} - {response.status_code} {response.text}")
+        return
+    img_file.write_bytes(response.content)
+    return

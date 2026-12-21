@@ -14,7 +14,7 @@
 		<div>
 			<br/>
 		</div>
-		<div>see:  <span style="--en-highlight:yellow;background-color: #ffef9e;">${archive_name}</span> ${archive_info}
+		<div>see:  <span style="--en-highlight:purple;background-color: #ffef9e;">${archive_name}</span> ${archive_info}
 		</div>
 		<div>
 			<br/>
@@ -45,7 +45,7 @@
 		</div>
 		<div>
 			<span style="color:rgb(0, 0, 0);">Uploaded: ${photo_uploaded}</span><br/>
-			<span style="color:rgb(0, 0, 0);">Updated: ${lastupdate}</span><br/>
+<span style="color:rgb(0, 0, 0);">Updated: ${lastupdate}</span><br/>
 		</div>
 		<div>
 			<span style="color:rgb(0, 0, 0);">${license_text}</span>
