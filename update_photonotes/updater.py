@@ -341,7 +341,7 @@ found see:
 
         return photo_note, other_note
 
-    def _handle_image_link(self, note: Note, href: str) -> dict:
+    def _handle_image_link(self, note: Note, href: str, blog_nsid: dict|None) -> dict:
         """ have image link (potentially) identifying photo-note; get details on it """
         # 'https://www.flickr.com/photos/27297062@N02/51089206529/in/pool-inexplore/'
         found = {}
@@ -352,12 +352,17 @@ found see:
             # e.g. http://www.flickr.com/photos/shannonroseoshea
             logger.debug(f"ignore url to blog page: {href}")
             return None
-        found['image_key'] = f"{parts[0]}|{parts[1]}"
         found['blog_id'] = parts[0]
+        if blog_nsid and found['blog_id'] in blog_nsid:
+            found['blog_id'] = blog_nsid[found['blog_id']]
         found['photo_id'] = parts[1]
+        found['image_key'] = f"{found['blog_id']}|{found['photo_id']}"
         if not found['photo_id']:
-            # ignore photostream url
+            # ignore photostream urls
             return None
+        if '@N' not in found['blog_id']:
+            # not normalized to nsid by blog_nsid - happens for stacked image links
+            logger.debug(f"blog_id is not nsid for {found['image_key']}")
 
         found_pn = self._fetch_photonote(note, found['image_key'])
         # expect tuple (this photonote, other photonote)
@@ -441,15 +446,34 @@ found see:
             need_cleanup.add(warning)
         return need_cleanup
 
+    def get_blog_nsid(self, blog_ref):
+        if blog_ref is not None:
+            # e.g. 'dalbera 72746018@N00 52289720114 e0158584ed_b.jpg'
+            parts = blog_ref.split(' ')
+            if len(parts) > 2 and '@N' in parts[1]:
+                return {parts[0]: parts[1]}
+            elif '@N' not in parts[0]:
+                # '_Dreaming over the horizon_ 130914826@N03 25517206563.jpeg'
+                site_name = []
+                for step in parts:
+                    if '@N' in step:
+                        return {' '.join(site_name): step}
+                    site_name.append(step)
+                # requires manual cleanup
+                logger.error(f"detected blog_ref without nsid: {blog_ref!r}")
+                raise ValueError(f"detected blog_ref without nsid: {blog_ref!r}")  # TODO test
+        return None
+
     def _analyze_photo_note(self, note: Note2) -> dict:
         """ verify content of photo note """
 
-        result = {'photo_note': None}
+        photo_info = {'photo_note': None}
         content = get_note_content(note.en_note.content)
         try:
             # extract see:
             xml = etree.fromstring(content)
-            result['see'] = self._extract_see(xml, note)
+            photo_info['see'] = self._extract_see(xml, note)
+            photo_info['blog_nsid'] = self.get_blog_nsid(photo_info['see'])
             link_info = None
             image_anchors = []
             links = {}
@@ -489,7 +513,7 @@ found see:
                     # 'href': 'https://www.flickr.com/photos/27297062@N02/51089206529/in/pool-inexplore/',
                     # ..., 'rev': 'en_rl_none', 'target': '_blank'}
                     before_thumbnail = True
-                    candidate = self._handle_image_link(note, href)
+                    candidate = self._handle_image_link(note, href, photo_info['blog_nsid'])
                     if candidate is None:
                         # ignore - degenerated link, photostream url, ...
                         logger.debug(f"ignore link href={href!r}")
@@ -569,12 +593,12 @@ found see:
                     self.add_warning("ignored href", anchor.text, href)
 
             # assume last link is the link of the primary image
-            result['link'] = link_info
+            photo_info['link'] = link_info
 
             need_cleanup = self.output_warnings(note)
 
-            result['all'] = links
-            see_info = result.get('see')
+            photo_info['all'] = links
+            see_info = photo_info.get('see')
             if link_info:
                 if not see_info:
                     # happens if photo-note without see-info, e.g. for video
@@ -593,12 +617,12 @@ found see:
                     photo_note = None
                 elif not link_info.get('photo_note'):
                     # create photo note from link_info
-                    photo_note = self._create_photo_note(link_info, result, note)
+                    photo_note = self._create_photo_note(link_info, photo_info, note)
                 else:
                     # use already existing note
                     photo_note = link_info['photo_note']
 
-                result['photo_note'] = photo_note
+                photo_info['photo_note'] = photo_note
                 if photo_note is not None:
                     if need_cleanup:
                         # store detailed info on required cleanup
@@ -608,12 +632,12 @@ found see:
 
             else:
                 logger.warning(f'no link info found for note {note}')
-                result['photo_note'] = None
+                photo_info['photo_note'] = None
 
         except Exception as err:
             logger.exception('update check failed')
-            result['error'] = err
-        return result
+            photo_info['error'] = err
+        return photo_info
 
     def _update_notes(self, notebook, export_enex: bool) -> None:
         parent_dir = [notebook.stack] if notebook.stack else []
@@ -757,13 +781,13 @@ found see:
             entry_verified = photo_note.date_verified.value
             note_updated = note.date_updated()
             if note.en_note.guid != photo_note.guid_note:
-                logger.debug(f'replacing photo note {photo_note.image_key} by new note: {note}')
+                logger.info(f'replacing photo note {photo_note.image_key} by new note: {note}')
                 # happens if new note is created (for same image), replacing an old note,
                 # then deleting the old photonote (moving it to the bin)
                 photo_note.guid_note = note.en_note.guid
                 update_flickr_info = True
             elif not entry_verified or note_updated > entry_verified:
-                # force update of Flickr info when note got updted since last verification
+                # force update of Flickr info when note got updated since last verification
                 update_flickr_info = True
             elif photo_note.entry_updated:
                 # photo note entry from db, check when it got last updated (or created)

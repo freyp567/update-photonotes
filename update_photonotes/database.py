@@ -257,10 +257,12 @@ class FlickrImageStorage(SqliteStorage):
         updated_before = photonote.entry_updated
 
         if not is_primary:
+            # may happen if inconsistently using blog name vs nsid to identify blog in links
+            # e.g. enlightenedfellow vs 62607461@N00
             # check if there is a primary image link / note - if then do not update
             try:
                 found = self.lookup_image(flickr_link['image_key'], is_primary=True)
-                logger.warning(f"already have primbary note for image {flickr_link['image_key']}")
+                logger.warning(f"already have primary note for image {flickr_link['image_key']}")
                 return
             except PhotoNoteNotFound:
                 # ok no primary image link does exist, so add it

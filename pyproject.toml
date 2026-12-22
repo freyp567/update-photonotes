@@ -16,9 +16,9 @@ evernote-backup = "update_photonotes.cli:main"
 
 [tool.poetry.dependencies]
 python = "^3.14"
-evernote-backup = "^1.9.2"
+evernote-backup = "==1.15.0"
 lxml = "==6.2.1"
-flickr-api = "^0.7.7"
+flickr-api = "==0.8.1"
 requests-cache = "^1.0.1"
 fake-useragent = "==2.2.0"
 pyclip = "^0.7.0"
@@ -28,8 +28,8 @@ colorama = "^0.4.6"
 pyutil = "^3.3.6"
 certifi = "==2026.11.20"
 charset-normalizer = "==3.5.3"
-click = "==8.5.1"
-click-option-group = "==0.5.10"
+click = "==8.4.2"
+click-option-group = "==0.5.9"
 psycopg = {extras = ["binary"], version = "^3.3.10"}
 
 

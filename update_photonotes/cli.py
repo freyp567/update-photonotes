@@ -62,7 +62,7 @@ def updater(quiet:bool, verbose:bool) -> None:
 
     """
 
-    init_logging()
+    init_logging(os.getenv("LOG_LEVEL") or "INFO")
     # init_logging_format()  # not the log format we want, but ...
     log_config.setup_logging()
     logger.info(f"running update_photonotes ...")
